@@ -7,8 +7,8 @@ import boto3
 import streamlit as st
 from botocore.exceptions import BotoCoreError, ClientError
 
-# Estimated price per request in USD (S3 in eu-west-1: $0.005 per 1,000 LIST requests)
-PRICES = {"list_buckets": 0.005 / 1000}
+# Estimated price per request in USD (S3 in eu-west-1: $0.005 per 1,000 PUT and LIST requests)
+PRICES = {"list_buckets": 0.005 / 1000, "put_object": 0.005 / 1000, "list_objects_v2": 0.005 / 1000}
 
 # What the app did behind the scenes while drawing the page
 under_the_hood = []
@@ -56,11 +56,41 @@ except (ClientError, BotoCoreError) as e:
 
 buckets = response["Buckets"]
 st.metric("Buckets", len(buckets))
-st.dataframe(
-    [{"Name": bucket["Name"], "Created": bucket["CreationDate"]} for bucket in buckets],
-    hide_index=True,
-    column_config={"Created": st.column_config.DatetimeColumn(format="YYYY-MM-DD")},
-)
+bucket_name = st.selectbox("Bucket", [bucket["Name"] for bucket in buckets])
+
+uploaded_file = st.file_uploader("File to upload")
+if st.button("Upload") and uploaded_file is not None:
+    try:
+        start = time.perf_counter()
+        response = s3.put_object(Bucket=bucket_name, Key=uploaded_file.name, Body=uploaded_file.getvalue())
+        latency_ms = (time.perf_counter() - start) * 1000
+        est_cost = PRICES["put_object"]
+        add_under_the_hood(
+            datetime.now(), "s3", "put_object",
+            f"request ID {response['ResponseMetadata']['RequestId']}, {latency_ms:.0f} ms, ~${est_cost:.6f}",
+        )
+        st.success(f"Uploaded {uploaded_file.name} to {bucket_name}")
+    except (ClientError, BotoCoreError) as e:
+        st.error(f"Could not upload the file: {e}")
+
+try:
+    start = time.perf_counter()
+    response = s3.list_objects_v2(Bucket=bucket_name)
+    latency_ms = (time.perf_counter() - start) * 1000
+    est_cost = PRICES["list_objects_v2"]
+    add_under_the_hood(
+        datetime.now(), "s3", "list_objects_v2",
+        f"request ID {response['ResponseMetadata']['RequestId']}, {latency_ms:.0f} ms, ~${est_cost:.6f}",
+    )
+    if "Contents" in response:
+        st.dataframe(
+            [{"Name": obj["Key"], "Size (bytes)": obj["Size"], "Last modified": obj["LastModified"]} for obj in response["Contents"]],
+            hide_index=True,
+        )
+    else:
+        st.info("This bucket is empty.")
+except (ClientError, BotoCoreError) as e:
+    st.error(f"Could not list the files: {e}")
 
 st.subheader("Buckets created per day")
 st.bar_chart(Counter(bucket["CreationDate"].date() for bucket in buckets))
